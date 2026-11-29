@@ -11,6 +11,8 @@ from .base import BaseTool
 from .web_client import DEFAULT_TIMEOUT_SECONDS, WebClient, WebRequestError
 
 _USER_AGENT = "Navi-Agent/0.1 (+https://github.com/xushun007/navi-agent)"
+_MAX_OUTPUT_CHARS = 40_000
+_TRUNCATION_NOTICE = "\n\n[Content truncated. Fetch a more specific page or section for the full text.]"
 _TEXT_CONTENT_TYPES = {
     "application/json",
     "application/ld+json",
@@ -98,9 +100,13 @@ class WebFetchTool(BaseTool):
                     content = source
             else:
                 content = source
+            content = content.strip()
+            truncated = len(content) > _MAX_OUTPUT_CHARS
+            if truncated:
+                content = content[:_MAX_OUTPUT_CHARS - len(_TRUNCATION_NOTICE)] + _TRUNCATION_NOTICE
             return ToolResult.ok(
                 name=self.name,
-                content=content.strip(),
+                content=content,
                 structured_content={
                     "url": url,
                     "final_url": response.url,
@@ -109,6 +115,7 @@ class WebFetchTool(BaseTool):
                     "format": output_format,
                     "bytes": len(response.body),
                     "title": title,
+                    "truncated": truncated,
                 },
             )
         except WebRequestError as exc:
