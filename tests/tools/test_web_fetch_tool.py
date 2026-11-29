@@ -110,6 +110,14 @@ def test_web_fetch_short_output_is_not_truncated() -> None:
     assert result.structured_content["truncated"] is False
 
 
+def test_web_fetch_preserves_code_block_indentation() -> None:
+    html = b"<html><body><pre><code>def f():\n    if x &lt; 2:\n        return x\n</code></pre></body></html>"
+    tool = WebFetchTool(WebClient(opener=_Opener(_Response(html)), url_validator=lambda _url: None))
+    result = tool.invoke(url="https://example.com/", format="markdown")
+    assert "```\ndef f():\n    if x < 2:\n        return x\n" in result.content
+    assert "````" not in result.content
+
+
 def test_web_fetch_rejects_oversized_content() -> None:
     response = _Response(b"x")
     response.headers.replace_header("Content-Length", str(MAX_RESPONSE_BYTES + 1))

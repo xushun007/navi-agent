@@ -159,6 +159,7 @@ class _ReadableHtmlParser(HTMLParser):
         self._title_depth = 0
         self._title_parts: list[str] = []
         self._link_href: str | None = None
+        self._pre_depth = 0
 
     @property
     def title(self) -> str | None:
@@ -183,7 +184,8 @@ class _ReadableHtmlParser(HTMLParser):
         elif tag == "pre":
             self._line_break()
             self._parts.append("```\n")
-        elif tag == "code":
+            self._pre_depth += 1
+        elif tag == "code" and not self._pre_depth:
             self._parts.append("`")
         elif tag in self._BLOCK_TAGS:
             self._line_break()
@@ -200,8 +202,9 @@ class _ReadableHtmlParser(HTMLParser):
         if tag == "title":
             self._title_depth = max(0, self._title_depth - 1)
         elif tag == "pre":
+            self._pre_depth = max(0, self._pre_depth - 1)
             self._parts.append("\n```\n")
-        elif tag == "code":
+        elif tag == "code" and not self._pre_depth:
             self._parts.append("`")
         elif tag == "a":
             if self._link_href:
@@ -212,6 +215,9 @@ class _ReadableHtmlParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
+            return
+        if self._pre_depth:
+            self._parts.append(data)
             return
         value = html.unescape(data)
         if self._title_depth:
