@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from typing import Any, Callable
 
 from openai import (
@@ -48,7 +49,9 @@ class OpenAICompatibleTransport:
                     **({"max_tokens": request.max_output_tokens} if request.max_output_tokens is not None else {}),
                 )
                 self._raise_if_cancelled(request)
-                return self._to_model_response(response)
+                result = self._to_model_response(response)
+                self._ensure_unique_tool_call_ids(result.tool_calls, request.messages)
+                return result
             except Exception as exc:
                 last_error = exc
                 if attempt > self._max_retries or not _is_retryable_error(exc):
@@ -136,7 +139,7 @@ class OpenAICompatibleTransport:
                             if isinstance(arguments, str):
                                 parts["arguments"] += arguments
 
-                return ModelResponse(
+                result = ModelResponse(
                     content="".join(content_parts),
                     reasoning_content="".join(reasoning_parts) or None,
                     tool_calls=[
@@ -152,6 +155,8 @@ class OpenAICompatibleTransport:
                     finish_reason=finish_reason,
                     usage=usage,
                 )
+                self._ensure_unique_tool_call_ids(result.tool_calls, request.messages)
+                return result
             except RunCancelledError:
                 close = getattr(stream, "close", None)
                 if callable(close):
@@ -181,6 +186,22 @@ class OpenAICompatibleTransport:
     def _raise_if_cancelled(request: ModelRequest) -> None:
         if request.cancellation_requested is not None and request.cancellation_requested():
             raise RunCancelledError("model request cancelled")
+
+    @staticmethod
+    def _ensure_unique_tool_call_ids(calls: list[ToolCall], messages: list[Message]) -> None:
+        """Keep every call distinct before execution, including IDs reused from history."""
+        used = {call.id for message in messages for call in message.tool_calls if call.id}
+        used.update(message.tool_call_id for message in messages if message.tool_call_id)
+        reserved = used | {call.id for call in calls if call.id}
+        for call in calls:
+            if not call.id or call.id in used:
+                new_id = f"call_{uuid.uuid4().hex}"
+                while new_id in reserved:
+                    new_id = f"call_{uuid.uuid4().hex}"
+                logger.warning("Model returned a missing or reused tool call ID; assigned a new ID")
+                call.id = new_id
+                reserved.add(new_id)
+            used.add(call.id)
 
     def _to_model_response(self, response: Any) -> ModelResponse:
         choice = response.choices[0]
