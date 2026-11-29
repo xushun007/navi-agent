@@ -1157,6 +1157,7 @@ class SQLiteSessionStore:
         exclude_session_id: str | None = None,
         window: int = 2,
         session_id: str | None = None,
+        exclude_current_turn: bool = False,
     ) -> list[SessionRecallResult]:
         normalized_query = query.strip()
         if not normalized_query:
@@ -1186,6 +1187,11 @@ class SQLiteSessionStore:
                   AND (? IS NULL OR sessions.id = ?)
                   AND messages.active = 1
                   AND sessions.agent_role != 'subagent'
+                  AND (? = 0 OR messages.id < COALESCE((
+                      SELECT MAX(current_user.id) FROM messages AS current_user
+                      WHERE current_user.session_id = sessions.id
+                        AND current_user.role = 'user' AND current_user.active = 1
+                  ), 0))
                 ORDER BY bm25({table}), messages.created_at DESC
                 LIMIT ?
                 """
@@ -1201,7 +1207,8 @@ class SQLiteSessionStore:
                 result_limit = max(1, min(limit, 20 if query_index == 0 else 5))
                 rows = connection.execute(
                     sql,
-                    (candidate_query, user_id, session_id, session_id, max(20, result_limit * 20)),
+                    (candidate_query, user_id, session_id, session_id, int(exclude_current_turn),
+                     max(20, result_limit * 20)),
                 ).fetchall()
                 results = []
                 seen_lineages = set()
