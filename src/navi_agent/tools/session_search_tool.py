@@ -24,6 +24,7 @@ class SessionRecallStore(Protocol):
         exclude_session_id: str | None = None,
         window: int = 2,
         session_id: str | None = None,
+        exclude_current_turn: bool = False,
     ) -> list[SessionRecallResult]: ...
 
     def recall_around(
@@ -94,6 +95,7 @@ class SessionSearchTool(BaseTool):
             options = {}
             if scope == "current":
                 options["session_id"] = context.session_id
+                options["exclude_current_turn"] = True
             results = self._store.discover_sessions(
                 query=query,
                 user_id=context.user_id,
@@ -103,7 +105,7 @@ class SessionSearchTool(BaseTool):
                 **options,
             )
             items = [self._serialize_result(result) for result in results]
-            content = "No prior conversation matched." if not items else "\n".join(
+            content = ("No current session history matched." if scope == "current" else "No prior conversation matched.") if not items else "\n".join(
                 f"- {item['title']} · session={item['session_id']} · "
                 f"message_id={item['matched_message']['id']} · role={item['matched_message']['role']} · "
                 f"{item['highlighted_snippet']}"

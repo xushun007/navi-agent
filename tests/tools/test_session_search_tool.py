@@ -273,3 +273,31 @@ def test_current_scope_recalls_original_history_and_preserves_user_isolation(tmp
     assert explicit_prior.structured_content["found"] is False
     denied = tool.invoke(context=context, scope="current", session_id="other")
     assert denied.status == "error"
+
+
+def test_current_search_returns_prior_evidence_instead_of_active_question(tmp_path) -> None:
+    store = SQLiteSessionStore(tmp_path / "state.db")
+    session = store.load("current", "u1")
+    _append(store, session, "Let's discuss the fictional project.", "Sure.",
+            "The Finch service retry delay is 47 seconds.", "Understood.",
+            "What retry delay did we set for the Finch service?")
+    store.append(session, Message(role="assistant", content="Searching Finch service retry delay."))
+    tool = SessionSearchTool(store)
+    context = ToolContext(session_id="current", user_id="u1", iteration=1)
+    found = tool.invoke(context=context, scope="current", query="Finch service retry delay")
+    hit = found.structured_content["sessions"][0]
+    assert hit["matched_message"]["content"] == "The Finch service retry delay is 47 seconds."
+    assert "47" in found.content
+    around = tool.invoke(context=context, session_id="current", around_message_id=hit["matched_message"]["id"])
+    assert "47 seconds" in around.content
+
+
+def test_current_search_without_earlier_messages_does_not_return_question(tmp_path) -> None:
+    store = SQLiteSessionStore(tmp_path / "state.db")
+    session = store.load("current", "u1")
+    _append(store, session, "What is the Finch retry delay?")
+    result = SessionSearchTool(store).invoke(
+        context=ToolContext(session_id="current", user_id="u1", iteration=1),
+        scope="current", query="Finch retry delay",
+    )
+    assert result.structured_content["session_count"] == 0
