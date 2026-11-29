@@ -240,7 +240,8 @@ def test_read_and_around_enforce_user_and_current_lineage_isolation(tmp_path) ->
         around_message_id=private_message.id,
     )
 
-    assert current_read.structured_content["found"] is False
+    assert current_read.structured_content["found"] is True
+    assert tool.invoke(context=context, scope="prior", session_id="current").structured_content["found"] is False
     assert private_read.structured_content["found"] is False
     assert private_around.structured_content["found"] is False
 
@@ -265,5 +266,10 @@ def test_current_scope_recalls_original_history_and_preserves_user_isolation(tmp
     anchor = hits[0]["matched_message"]["id"]
     around = tool.invoke(context=context, scope="current", around_message_id=anchor)
     assert around.structured_content["messages"][0]["content"] == "Keep the public API stable"
+    inferred = tool.invoke(context=context, session_id="current", around_message_id=anchor)
+    assert inferred.structured_content["found"] is True
+    assert inferred.structured_content["messages"][0]["content"] == "Keep the public API stable"
+    explicit_prior = tool.invoke(context=context, scope="prior", session_id="current", around_message_id=anchor)
+    assert explicit_prior.structured_content["found"] is False
     denied = tool.invoke(context=context, scope="current", session_id="other")
     assert denied.status == "error"

@@ -86,7 +86,8 @@ class SessionSearchTool(BaseTool):
         if context is None:
             return ToolResult.error(name=self.name, content="session_search requires tool context")
         query = str(kwargs.get("query") or "").strip()
-        scope = str(kwargs.get("scope") or "prior")
+        requested_session = str(kwargs.get("session_id") or "").strip()
+        scope = str(kwargs.get("scope") or ("current" if requested_session == context.session_id else "prior"))
         if scope not in {"prior", "current"}:
             return ToolResult.error(name=self.name, content="scope must be prior or current")
         if query:
