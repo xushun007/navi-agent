@@ -487,6 +487,36 @@ class OpenAICompatibleTransportTests(unittest.TestCase):
         self.assertEqual(len(result.tool_calls), 1)
         self.assertEqual(result.tool_calls[0], ToolCall(id="tc1", name="echo", arguments={"value": "ping"}))
 
+    def test_duplicate_tool_ids_are_repaired_before_execution_and_replay(self) -> None:
+        response = types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(
+            content=None, tool_calls=[
+                types.SimpleNamespace(id="duplicate", function=types.SimpleNamespace(name="echo", arguments='{"value":1}')),
+                types.SimpleNamespace(id="duplicate", function=types.SimpleNamespace(name="echo", arguments='{"value":2}')),
+                types.SimpleNamespace(id="", function=types.SimpleNamespace(name="echo", arguments='{"value":3}')),
+            ]))])
+        transport = OpenAICompatibleTransport(model="model", api_key="test", client=FakeClient(response))
+        prior = [Message(role="assistant", content="", tool_calls=[ToolCall(id="duplicate", name="echo")]),
+                 Message(role="tool", content="old", tool_call_id="duplicate")]
+        result = transport.generate(ModelRequest(messages=prior))
+        ids = [call.id for call in result.tool_calls]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertNotIn("duplicate", ids)
+        self.assertEqual([call.arguments["value"] for call in result.tool_calls], [1, 2, 3])
+        replay = transport._serialize_messages(prior + [Message(role="assistant", content="", tool_calls=result.tool_calls)] + [
+            Message(role="tool", content=str(i), tool_call_id=call.id) for i, call in enumerate(result.tool_calls)
+        ])
+        self.assertEqual([message.get("tool_call_id") for message in replay[-3:]], ids)
+
+    def test_streamed_duplicate_tool_ids_are_repaired(self) -> None:
+        calls = [types.SimpleNamespace(index=i, id="same", function=types.SimpleNamespace(name="echo", arguments="{}"))
+                 for i in range(2)]
+        chunk = types.SimpleNamespace(model="model", usage=None, choices=[types.SimpleNamespace(
+            delta=types.SimpleNamespace(content=None, reasoning_content=None, tool_calls=calls))])
+        transport = OpenAICompatibleTransport(model="model", api_key="test", client=FakeClient([chunk]))
+        result = transport.generate_stream(ModelRequest(messages=[Message(role="user", content="hi")]), lambda _x: None)
+        self.assertEqual(len({call.id for call in result.tool_calls}), 2)
+        self.assertEqual(result.tool_calls[0].id, "same")
+
     def test_transport_parses_reasoning_content_from_response(self) -> None:
         response = types.SimpleNamespace(
             choices=[

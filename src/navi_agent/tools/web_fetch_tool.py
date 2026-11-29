@@ -11,6 +11,8 @@ from .base import BaseTool
 from .web_client import DEFAULT_TIMEOUT_SECONDS, WebClient, WebRequestError
 
 _USER_AGENT = "Navi-Agent/0.1 (+https://github.com/xushun007/navi-agent)"
+_MAX_OUTPUT_CHARS = 40_000
+_TRUNCATION_NOTICE = "\n\n[Content truncated. Fetch a more specific page or section for the full text.]"
 _TEXT_CONTENT_TYPES = {
     "application/json",
     "application/ld+json",
@@ -98,9 +100,13 @@ class WebFetchTool(BaseTool):
                     content = source
             else:
                 content = source
+            content = content.strip()
+            truncated = len(content) > _MAX_OUTPUT_CHARS
+            if truncated:
+                content = content[:_MAX_OUTPUT_CHARS - len(_TRUNCATION_NOTICE)] + _TRUNCATION_NOTICE
             return ToolResult.ok(
                 name=self.name,
-                content=content.strip(),
+                content=content,
                 structured_content={
                     "url": url,
                     "final_url": response.url,
@@ -109,6 +115,7 @@ class WebFetchTool(BaseTool):
                     "format": output_format,
                     "bytes": len(response.body),
                     "title": title,
+                    "truncated": truncated,
                 },
             )
         except WebRequestError as exc:
@@ -152,6 +159,7 @@ class _ReadableHtmlParser(HTMLParser):
         self._title_depth = 0
         self._title_parts: list[str] = []
         self._link_href: str | None = None
+        self._pre_depth = 0
 
     @property
     def title(self) -> str | None:
@@ -176,7 +184,8 @@ class _ReadableHtmlParser(HTMLParser):
         elif tag == "pre":
             self._line_break()
             self._parts.append("```\n")
-        elif tag == "code":
+            self._pre_depth += 1
+        elif tag == "code" and not self._pre_depth:
             self._parts.append("`")
         elif tag in self._BLOCK_TAGS:
             self._line_break()
@@ -193,8 +202,9 @@ class _ReadableHtmlParser(HTMLParser):
         if tag == "title":
             self._title_depth = max(0, self._title_depth - 1)
         elif tag == "pre":
+            self._pre_depth = max(0, self._pre_depth - 1)
             self._parts.append("\n```\n")
-        elif tag == "code":
+        elif tag == "code" and not self._pre_depth:
             self._parts.append("`")
         elif tag == "a":
             if self._link_href:
@@ -205,6 +215,9 @@ class _ReadableHtmlParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
+            return
+        if self._pre_depth:
+            self._parts.append(data)
             return
         value = html.unescape(data)
         if self._title_depth:

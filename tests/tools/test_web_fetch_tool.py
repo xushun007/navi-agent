@@ -92,6 +92,32 @@ def test_web_fetch_rejects_binary_content() -> None:
     assert result.metadata["error_category"] == "unsupported_content_type"
 
 
+def test_web_fetch_bounds_rendered_output_and_reports_truncation() -> None:
+    tool = WebFetchTool(WebClient(opener=_Opener(_Response(b"x" * 50000, content_type="text/plain")),
+                                  url_validator=lambda _url: None))
+    result = tool.invoke(url="https://example.com/large")
+    assert result.status == "success"
+    assert len(result.content) <= 40000
+    assert "Content truncated" in result.content
+    assert result.structured_content["truncated"] is True
+
+
+def test_web_fetch_short_output_is_not_truncated() -> None:
+    tool = WebFetchTool(WebClient(opener=_Opener(_Response(b"hello", content_type="text/plain")),
+                                  url_validator=lambda _url: None))
+    result = tool.invoke(url="https://example.com/")
+    assert result.content == "hello"
+    assert result.structured_content["truncated"] is False
+
+
+def test_web_fetch_preserves_code_block_indentation() -> None:
+    html = b"<html><body><pre><code>def f():\n    if x &lt; 2:\n        return x\n</code></pre></body></html>"
+    tool = WebFetchTool(WebClient(opener=_Opener(_Response(html)), url_validator=lambda _url: None))
+    result = tool.invoke(url="https://example.com/", format="markdown")
+    assert "```\ndef f():\n    if x < 2:\n        return x\n" in result.content
+    assert "````" not in result.content
+
+
 def test_web_fetch_rejects_oversized_content() -> None:
     response = _Response(b"x")
     response.headers.replace_header("Content-Length", str(MAX_RESPONSE_BYTES + 1))
