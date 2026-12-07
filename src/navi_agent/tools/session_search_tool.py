@@ -43,6 +43,7 @@ class SessionRecallStore(Protocol):
         session_id: str,
         user_id: str,
         limit: int = 40,
+        after_message_id: int | None = None,
         exclude_session_id: str | None = None,
     ) -> SessionRecallView | None: ...
 
@@ -58,7 +59,8 @@ class SessionSearchTool(BaseTool):
     @property
     def description(self) -> str:
         return ("Search prior sessions or current session history. Use a search result's session "
-                "and message_id with around_message_id to inspect its context.")
+                "and message_id with around_message_id to inspect its context. "
+                "Pass next_after_message_id as after_message_id to read the next page.")
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -71,6 +73,7 @@ class SessionSearchTool(BaseTool):
                     "description": "Search prior sessions by default; use current for earlier messages in this session, including compacted history.",
                 },
                 "session_id": {"type": "string"},
+                "after_message_id": {"type": "integer", "minimum": 1},
                 "around_message_id": {"type": "integer", "minimum": 1},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                 "window": {"type": "integer", "minimum": 0, "maximum": 10},
@@ -91,6 +94,12 @@ class SessionSearchTool(BaseTool):
         scope = str(kwargs.get("scope") or ("current" if requested_session == context.session_id else "prior"))
         if scope not in {"prior", "current"}:
             return ToolResult.error(name=self.name, content="scope must be prior or current")
+        cursor = kwargs.get("after_message_id")
+        if cursor is not None:
+            if type(cursor) is not int or not 1 <= cursor <= 2**63 - 1:
+                return ToolResult.error(name=self.name, content="after_message_id must be a positive message ID")
+            if query or kwargs.get("around_message_id") is not None:
+                return ToolResult.error(name=self.name, content="after_message_id requires session read mode")
         if query:
             options = {}
             if scope == "current":
@@ -148,9 +157,15 @@ class SessionSearchTool(BaseTool):
                 session_id=session_id,
                 user_id=context.user_id,
                 limit=int(kwargs.get("limit", 40)),
+                **({"after_message_id": cursor} if cursor is not None else {}),
                 exclude_session_id=context.session_id if scope == "prior" else None,
             )
             mode = "read"
+        next_cursor = (
+            view.messages[-1].id
+            if mode == "read" and view is not None and view.messages_after and view.messages
+            else None
+        )
         content = "Session or message anchor not found." if view is None else "\n".join(
             self._render_message(item)
             for item in view.messages
@@ -162,6 +177,7 @@ class SessionSearchTool(BaseTool):
                 "mode": mode,
                 "session_id": session_id,
                 **({"around_message_id": message_id} if isinstance(message_id, int) else {}),
+                **({"next_after_message_id": next_cursor} if next_cursor is not None else {}),
                 **(self._serialize_view(view) if view is not None else {"found": False}),
             },
         )

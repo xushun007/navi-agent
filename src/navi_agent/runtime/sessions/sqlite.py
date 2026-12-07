@@ -1296,10 +1296,13 @@ class SQLiteSessionStore:
         session_id: str,
         user_id: str,
         limit: int = 40,
+        after_message_id: int | None = None,
         exclude_session_id: str | None = None,
     ) -> SessionRecallView | None:
         bounded_limit = max(1, min(limit, 100))
+        cursor = 0 if after_message_id is None else after_message_id
         with self._connect() as connection:
+            connection.execute("BEGIN")
             session_row = self._recallable_session(
                 connection,
                 session_id=session_id,
@@ -1308,28 +1311,29 @@ class SQLiteSessionStore:
             )
             if session_row is None:
                 return None
-            total = int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM messages WHERE session_id = ? AND active = 1",
-                    (session_id,),
-                ).fetchone()[0]
-            )
+            total, before = connection.execute(
+                """
+                SELECT COUNT(*), COUNT(CASE WHEN id <= ? THEN 1 END)
+                FROM messages WHERE session_id = ? AND active = 1
+                """,
+                (cursor, session_id),
+            ).fetchone()
             rows = connection.execute(
                 """
                 SELECT id, role, content, created_at
                 FROM messages
-                WHERE session_id = ? AND active = 1
+                WHERE session_id = ? AND active = 1 AND id > ?
                 ORDER BY id
                 LIMIT ?
                 """,
-                (session_id, bounded_limit),
+                (session_id, cursor, bounded_limit),
             ).fetchall()
             return self._build_view(
                 session_row,
                 rows,
                 total=total,
-                messages_before=0,
-                messages_after=max(0, total - len(rows)),
+                messages_before=before,
+                messages_after=max(0, total - before - len(rows)),
             )
 
     def _build_discovery_result(
