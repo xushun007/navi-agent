@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import os
 import re
 import shlex
-import signal
-import subprocess
 import threading
 import time
 from collections import deque
@@ -15,8 +12,9 @@ from typing import TYPE_CHECKING, Any
 
 from navi_agent.tooling import ToolContext, ToolResult
 from navi_agent.bash_command import assess_bash_command
-from navi_agent.safety import is_sensitive_path, sanitized_subprocess_env
+from navi_agent.safety import is_sensitive_path
 
+from .shell_executor import LocalShellExecutor, ShellExecutor, ShellProcess
 from .workspace_tool import WorkspaceTool
 
 if TYPE_CHECKING:
@@ -56,7 +54,7 @@ class _BoundedTextBuffer:
 
 @dataclass(slots=True)
 class _RunningCommand:
-    process: subprocess.Popen
+    process: ShellProcess
     stdout_buffer: _BoundedTextBuffer
     stderr_buffer: _BoundedTextBuffer
     stdout_thread: threading.Thread
@@ -97,6 +95,8 @@ class BashTool(WorkspaceTool):
         max_output_chars: int = 20_000,
         background_task_manager: BackgroundTaskManager | None = None,
         additional_roots: Iterable[Path] | None = None,
+        *,
+        executor: ShellExecutor | None = None,
     ) -> None:
         super().__init__(root=root, additional_roots=additional_roots)
         self._default_timeout_seconds = default_timeout_seconds
@@ -105,6 +105,7 @@ class BashTool(WorkspaceTool):
         self._max_yield_time_ms = max_yield_time_ms
         self._max_output_chars = max_output_chars
         self._background_task_manager = background_task_manager
+        self._executor = executor if executor is not None else LocalShellExecutor()
 
     @property
     def name(self) -> str:
@@ -393,19 +394,7 @@ class BashTool(WorkspaceTool):
         stdout_buffer = _BoundedTextBuffer(self._max_output_chars)
         stderr_buffer = _BoundedTextBuffer(self._max_output_chars)
         emit_output_holder = [emit_output]
-        env = sanitized_subprocess_env(os.environ)
-        env.pop("CDPATH", None)
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            cwd=cwd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
+        process = self._executor.start(command, cwd)
         stdout_thread = threading.Thread(
             target=self._consume_stream,
             args=(process.stdout, "stdout", stdout_buffer, emit_output_holder),
@@ -464,7 +453,7 @@ class BashTool(WorkspaceTool):
         timeout_seconds: int | None,
     ) -> ToolResult:
         if outcome in {"timed_out", "cancelled"}:
-            self._terminate_process(running.process)
+            self._executor.terminate(running.process)
         self._join_streams(running)
         stdout, stdout_truncated = running.stdout_buffer.render()
         stderr, stderr_truncated = running.stderr_buffer.render()
@@ -549,23 +538,6 @@ class BashTool(WorkspaceTool):
             },
             metadata={"cwd": str(cwd), "timeout_seconds": timeout_seconds, "command": command},
         )
-
-    @staticmethod
-    def _terminate_process(process: subprocess.Popen) -> None:
-        if process.poll() is not None:
-            return
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except (OSError, ProcessLookupError):
-            process.terminate()
-        try:
-            process.wait(timeout=0.2)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                process.kill()
-            process.wait()
 
     def _consume_stream(
         self,
