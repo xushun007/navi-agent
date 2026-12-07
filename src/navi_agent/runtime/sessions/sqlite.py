@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 16053)
-Total output lines: 1781
-
 from __future__ import annotations
 
 import json
@@ -903,7 +900,13 @@ class SQLiteSessionStore:
         session: ConversationState,
     ) -> ContextCompactionCheckpoint | None:
         with self._connect() as connection:
-            row = connection…53 tokens truncated…unt,
+            row = connection.execute(
+                """
+                SELECT
+                    session_id,
+                    covered_until_message_id,
+                    covered_message_count,
+                    protected_head_count,
                     source_hash,
                     summary,
                     model,
