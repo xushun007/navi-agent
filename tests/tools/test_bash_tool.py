@@ -379,3 +379,20 @@ class BashToolTests(unittest.TestCase):
             result = BashTool(root=root).invoke(command="cat .env.example")
 
         self.assertEqual(result.status, "success")
+
+
+def test_streams_output_from_injected_shell_executor(tmp_path):
+    from io import StringIO
+    from unittest.mock import Mock
+
+    executor = Mock()
+    process = executor.start.return_value
+    process.stdout = StringIO("from executor\n")
+    process.stderr = StringIO("")
+    process.poll.return_value = process.returncode = 0
+
+    result = BashTool(root=tmp_path, executor=executor).invoke(command="echo demo")
+
+    executor.start.assert_called_once_with("echo demo", tmp_path)
+    executor.terminate.assert_not_called()
+    assert result.structured_content["stdout"] == "from executor"
