@@ -69,6 +69,28 @@ navi-agent --gateway-pairings weixin
 navi-agent --approve-gateway-pairing 123456
 ```
 
+## Agent Server
+
+Start one loopback server per Navi profile. Set `NAVI_HTTP_TOKEN` to a private token,
+configure the model as usual, and run `uv run python -m navi_agent.app.http_server`.
+The default address is `127.0.0.1:8766`. All requests use
+`Authorization: Bearer <token>`.
+
+| Request | Result |
+| --- | --- |
+| `POST /turns` | Send a JSON `message` and optionally a prior `session_id`. A `202` response contains `submission_id` and `session_id`. |
+| `GET /turns/{submission_id}` | Read `status`, `run_id`, `runtime_status`, and `final_response`. |
+| `POST /turns/{submission_id}/cancel` | Request cooperative cancellation. Poll the submission for the outcome. |
+| `GET /turns/{submission_id}/events` | Stream runtime lifecycle events and the terminal snapshot. Send `Last-Event-ID` on reconnect to continue from the last runtime event. |
+| `GET /sessions/{session_id}/messages` | Read persisted history. Send `next_after_message_id` as `after_message_id` to load the next page. |
+
+The submission ID identifies the HTTP request. The runtime supplies the run ID
+in runtime events and the final result. Client disconnects leave accepted work
+running. On server restart, previously accepted or running submissions become
+`interrupted`. Clients can query past results and submit another turn using the
+same session once its history has been saved. Runtime event streams include
+lifecycle events. The final model response is available in the terminal snapshot.
+
 ## Evaluation
 
 Inspect evaluations use the production Navi runtime and write replayable results
