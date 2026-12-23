@@ -14,6 +14,7 @@ from threading import Lock
 from uuid import uuid4
 
 from navi_agent.paths import get_state_db_path
+from navi_agent.runtime import RunCancellationToken
 
 from .http_submissions import SubmissionStore
 from .conversation_service import AppRequest
@@ -35,6 +36,7 @@ def create_server(
         raise ValueError("A non-empty printable ASCII server token is required.")
     expected_auth = f"Bearer {token}".encode("ascii")
     active_sessions: set[str] = set()
+    active_submissions: dict[str, RunCancellationToken] = {}
     lock = Lock()
     max_workers = 4
 
@@ -49,15 +51,20 @@ def create_server(
         finally:
             with lock:
                 active_sessions.remove(session_id)
+                del active_submissions[submission_id]
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
 
         def do_POST(self) -> None:
+            if not self._authorize():
+                return
+            parts = self.path.split("/")
+            if len(parts) == 4 and parts[1] == "turns" and parts[3] == "cancel":
+                self._cancel(parts[2])
+                return
             if self.path != "/turns":
                 self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
-                return
-            if not self._authorize():
                 return
             if self.headers.get_content_type() != "application/json":
                 self._respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "expected_json"})
@@ -81,11 +88,13 @@ def create_server(
 
             submission_id = uuid4().hex
             target_session = session_id or uuid4().hex
+            cancellation = RunCancellationToken()
             request = AppRequest(
                 user_id=_USER_ID,
                 message=message,
                 session_id=target_session,
                 source="http",
+                cancellation_token=cancellation,
             )
             with lock:
                 if target_session in active_sessions or application.is_session_active(target_session):
@@ -97,11 +106,25 @@ def create_server(
                 else:
                     submissions.create(submission_id, target_session)
                     active_sessions.add(target_session)
+                    active_submissions[submission_id] = cancellation
                     server.executor.submit(execute, request, target_session, submission_id)
                     status, body = HTTPStatus.ACCEPTED, {
                         "submission_id": submission_id,
                         "session_id": target_session,
                     }
+            self._respond(status, body)
+
+        def _cancel(self, submission_id: str) -> None:
+            with lock:
+                cancellation = active_submissions.get(submission_id)
+                record = submissions.get(submission_id)
+                if record is None:
+                    status, body = HTTPStatus.NOT_FOUND, {"error": "not_found"}
+                elif cancellation is None or record["status"] not in {"accepted", "running"}:
+                    status, body = HTTPStatus.CONFLICT, {"error": "turn_finished"}
+                else:
+                    cancellation.cancel()
+                    status, body = HTTPStatus.ACCEPTED, {"cancellation_requested": True}
             self._respond(status, body)
 
         def do_GET(self) -> None:

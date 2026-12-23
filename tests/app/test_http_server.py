@@ -102,3 +102,41 @@ def test_server_refuses_to_recover_state_owned_by_a_running_server(tmp_path):
     with create_server(Mock(), token="test-token", port=0, state_path=path):
         with pytest.raises(RuntimeError, match="already using"):
             create_server(Mock(), token="test-token", port=0, state_path=path)
+
+
+def test_cancel_routes_to_the_submission_token(tmp_path):
+    application = Mock()
+    application.is_session_active.return_value = False
+    cancelled = Event()
+    stop = Event()
+
+    def handle(request):
+        while not stop.is_set() and not request.cancellation_token.is_cancelled:
+            sleep(0.01)
+        if request.cancellation_token.is_cancelled:
+            cancelled.set()
+        return RuntimeResult(request.session_id, "cancelled", "")
+
+    application.handle.side_effect = handle
+    with create_server(application, token="test-token", port=0, state_path=tmp_path / "state.db") as server:
+        listener = Thread(target=server.serve_forever)
+        listener.start()
+        try:
+            headers = {"Authorization": "Bearer test-token", "Content-Type": "application/json"}
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                conn.request("POST", "/turns", '{"message":"hello"}', headers)
+                response = conn.getresponse()
+                assert response.status == 202
+                submission_id = json.loads(response.read())["submission_id"]
+                conn.request("POST", f"/turns/{submission_id}/cancel", headers=headers)
+                response = conn.getresponse()
+                assert response.status == 202
+                assert json.loads(response.read()) == {"cancellation_requested": True}
+                assert cancelled.wait(5)
+            finally:
+                conn.close()
+        finally:
+            stop.set()
+            server.shutdown()
+            listener.join()

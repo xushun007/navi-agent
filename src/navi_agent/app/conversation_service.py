@@ -19,6 +19,7 @@ from navi_agent.runtime import (
     RuntimeResult,
     RuntimeRunState,
     RunStateTracker,
+    RunCancellationToken,
     SessionGoalStatus,
     TaskSpec,
 )
@@ -33,6 +34,7 @@ class AppRequest:
     mode: RuntimeMode = RuntimeMode.ONLINE
     source: str = "console"
     task_spec: TaskSpec | None = None
+    cancellation_token: RunCancellationToken | None = None
 
 
 class ConversationService:
@@ -62,8 +64,10 @@ class ConversationService:
         event_subscribers: list[RuntimeEventSubscriber] | None = None,
     ) -> RuntimeResult:
         session_id = request.session_id or self._new_session_id()
-        cancellation_token = self._active_runs.start(session_id)
+        cancellation_token = self._active_runs.start(session_id, request.cancellation_token)
         try:
+            if cancellation_token.is_cancelled:
+                return RuntimeResult(session_id, "cancelled", "")
             system_prompt = request.system_prompt
             if system_prompt is None:
                 system_prompt = self._default_system_prompt
