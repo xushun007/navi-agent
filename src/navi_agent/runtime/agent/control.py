@@ -36,8 +36,10 @@ class ActiveRunRegistry:
         self._tokens: dict[str, RunCancellationToken] = {}
         self._lock = Lock()
 
-    def start(self, session_id: str) -> RunCancellationToken:
-        token = RunCancellationToken()
+    def start(
+        self, session_id: str, token: RunCancellationToken | None = None
+    ) -> RunCancellationToken:
+        token = token or RunCancellationToken()
         with self._lock:
             if session_id in self._tokens:
                 raise RuntimeError(f"session already has an active run: {session_id}")
