@@ -301,3 +301,32 @@ def test_current_search_without_earlier_messages_does_not_return_question(tmp_pa
         scope="current", query="Finch retry delay",
     )
     assert result.structured_content["session_count"] == 0
+
+
+def test_session_history_pages_survive_reopening_store(tmp_path):
+    path = tmp_path / "state.db"
+    store = SQLiteSessionStore(path)
+    session = store.load("prior", "u1")
+    _append(store, session, "one", "two", "three")
+    other = store.load("other", "u1")
+    _append(store, other, "unrelated")
+    _append(store, session, "four", "five")
+    context = ToolContext(session_id="current", user_id="u1", iteration=1)
+
+    first = SessionSearchTool(store).invoke(context=context, session_id="prior", limit=3)
+    cursor = first.structured_content["next_after_message_id"]
+    assert [message["content"] for message in first.structured_content["messages"]] == [
+        "one", "two", "three",
+    ]
+
+    tool = SessionSearchTool(SQLiteSessionStore(path))
+    second = tool.invoke(context=context, session_id="prior", limit=3, after_message_id=cursor)
+    page = second.structured_content
+    assert [message["content"] for message in page["messages"]] == ["four", "five"]
+    assert page["messages_before"] == 3
+    assert page["messages_after"] == 0
+    assert "next_after_message_id" not in page
+
+    outsider = ToolContext(session_id="current", user_id="u2", iteration=1)
+    denied = tool.invoke(context=outsider, session_id="prior", after_message_id=cursor)
+    assert denied.structured_content["found"] is False
