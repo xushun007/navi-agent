@@ -10,8 +10,8 @@ class EvolutionGate:
     """Build a reproducible baseline-versus-candidate promotion decision."""
 
     def __init__(self, *, minimum_improvement: float = 0.01) -> None:
-        if minimum_improvement < 0:
-            raise ValueError("minimum_improvement must not be negative")
+        if not isfinite(minimum_improvement) or minimum_improvement < 0:
+            raise ValueError("minimum_improvement must be finite and non-negative")
         self._minimum_improvement = minimum_improvement
 
     def evaluate(self, eval_case: EvalCase, *, report_path: str) -> EvolutionGateResult:
@@ -20,6 +20,8 @@ class EvolutionGate:
             raise ValueError("eval case must include a case_fingerprint")
         if not eval_case.source_session_id or not eval_case.replay_session_id:
             raise ValueError("eval case must identify baseline and candidate sessions")
+        if eval_case.source_session_id == eval_case.replay_session_id:
+            raise ValueError("baseline and candidate sessions must be distinct")
         correctness_passed = eval_case.metadata.get("correctness_passed")
         if not isinstance(correctness_passed, bool):
             raise ValueError("eval case must include boolean correctness_passed evidence")

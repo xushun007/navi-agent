@@ -85,3 +85,17 @@ def test_gate_rejects_an_inconsistent_score_delta() -> None:
 
     with pytest.raises(ValueError, match="score_delta"):
         EvolutionGate().evaluate(eval_case, report_path="reports/run-1")
+
+
+@pytest.mark.parametrize("threshold", [float("nan"), float("inf"), -1.0])
+def test_gate_rejects_invalid_improvement_threshold(threshold: float) -> None:
+    with pytest.raises(ValueError, match="minimum_improvement"):
+        EvolutionGate(minimum_improvement=threshold)
+
+
+def test_gate_requires_distinct_baseline_and_candidate_sessions() -> None:
+    eval_case = _eval_case()
+    eval_case.replay_session_id = eval_case.source_session_id
+
+    with pytest.raises(ValueError, match="must be distinct"):
+        EvolutionGate().evaluate(eval_case, report_path="reports/run-1")
