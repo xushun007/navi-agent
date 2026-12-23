@@ -10,9 +10,11 @@ from hmac import compare_digest
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
+from time import monotonic
 from uuid import uuid4
 
+from navi_agent.events import CallableEventSubscriber
 from navi_agent.paths import get_state_db_path
 from navi_agent.runtime import RunCancellationToken
 
@@ -39,11 +41,15 @@ def create_server(
     active_submissions: dict[str, RunCancellationToken] = {}
     lock = Lock()
     max_workers = 4
+    stopping = Event()
 
     def execute(request: AppRequest, session_id: str, submission_id: str) -> None:
         try:
             submissions.update(submission_id, "running")
-            result = application.handle(request)
+            subscriber = CallableEventSubscriber(
+                lambda event: submissions.record_event(submission_id, event)
+            )
+            result = application.handle(request, event_subscribers=[subscriber])
             submissions.update(submission_id, "finished", result)
         except Exception:
             _LOG.exception("HTTP submission %s failed", submission_id)
@@ -131,12 +137,53 @@ def create_server(
             if not self._authorize():
                 return
             parts = self.path.split("/")
+            if len(parts) == 4 and parts[1] == "turns" and parts[3] == "events":
+                self._events(parts[2])
+                return
             if len(parts) == 3 and parts[1] == "turns":
                 record = submissions.get(parts[2])
                 if record is not None:
                     self._respond(HTTPStatus.OK, record)
                     return
             self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+        def _events(self, submission_id: str) -> None:
+            if submissions.get(submission_id) is None:
+                self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return
+            try:
+                cursor = int(self.headers.get("Last-Event-ID", "0"))
+                if not 0 <= cursor <= 2**63 - 1:
+                    raise ValueError
+            except ValueError:
+                self._respond(HTTPStatus.BAD_REQUEST, {"error": "invalid_event_cursor"})
+                return
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.end_headers()
+            heartbeat = monotonic() + 5
+            try:
+                while not stopping.is_set():
+                    record = submissions.get(submission_id)
+                    rows = submissions.events_after(submission_id, cursor)
+                    for row in rows:
+                        cursor = row["id"]
+                        self.wfile.write(
+                            f"id: {cursor}\nevent: runtime\ndata: {row['payload']}\n\n".encode()
+                        )
+                    if rows:
+                        continue
+                    if record["status"] not in {"accepted", "running"}:
+                        self.wfile.write(f"event: terminal\ndata: {json.dumps(record)}\n\n".encode())
+                        return
+                    if monotonic() >= heartbeat:
+                        self.wfile.write(b": keep-alive\n\n")
+                        heartbeat = monotonic() + 5
+                    stopping.wait(0.2)
+            except (ConnectionError, TimeoutError):
+                return
 
         def _authorize(self) -> bool:
             auth = self.headers.get("Authorization", "").encode("latin-1")
@@ -158,6 +205,7 @@ def create_server(
         daemon_threads = False
 
         def server_close(self) -> None:
+            stopping.set()
             super().server_close()
             try:
                 self.executor.shutdown()

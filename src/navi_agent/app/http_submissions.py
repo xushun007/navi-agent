@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from navi_agent.events import RuntimeEvent
 from navi_agent.runtime import RuntimeResult
 
 
@@ -22,6 +24,17 @@ class SubmissionStore:
                     runtime_status TEXT,
                     final_response TEXT
                 )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS http_submission_events (
+                    id INTEGER PRIMARY KEY,
+                    submission_id TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE INDEX IF NOT EXISTS http_submission_event_cursor
+                ON http_submission_events (submission_id, id)
             """)
             db.execute("""
                 UPDATE http_submissions SET status = 'interrupted'
@@ -63,3 +76,27 @@ class SubmissionStore:
                     submission_id,
                 ),
             )
+
+    def record_event(self, submission_id: str, event: RuntimeEvent) -> None:
+        if event.kind == "delta":
+            return
+        payload = json.dumps({
+            "run_id": event.run_id,
+            "kind": event.kind,
+            "name": event.name,
+            "timestamp": event.timestamp,
+            "item_id": event.item_id,
+        })
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO http_submission_events (submission_id, payload) VALUES (?, ?)",
+                (submission_id, payload),
+            )
+
+    def events_after(self, submission_id: str, cursor: int) -> list[sqlite3.Row]:
+        with closing(self.connect()) as db:
+            return db.execute(
+                """SELECT id, payload FROM http_submission_events
+                WHERE submission_id = ? AND id > ? ORDER BY id LIMIT 100""",
+                (submission_id, cursor),
+            ).fetchall()
