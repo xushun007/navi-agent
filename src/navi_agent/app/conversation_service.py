@@ -62,36 +62,36 @@ class ConversationService:
         event_subscribers: list[RuntimeEventSubscriber] | None = None,
     ) -> RuntimeResult:
         session_id = request.session_id or self._new_session_id()
-        system_prompt = request.system_prompt
-        if system_prompt is None:
-            system_prompt = self._default_system_prompt
-
-        resume_interaction = None
-        if self._interaction_store is not None:
-            self._publish_expired_interactions(
-                session_id=session_id,
-                event_subscribers=event_subscribers,
-            )
-            pending = self._interaction_store.get_pending(session_id)
-            if pending is not None and pending.kind == "clarification":
-                self._interaction_store.resolve_clarification(
-                    session_id,
-                    response=request.message,
-                )
-            resume_interaction = self._interaction_store.claim_resolved(session_id)
-
-        if request.mode is RuntimeMode.ONLINE:
-            self._before_online_run(session_id, request.user_id)
-        get_goal = getattr(self._runtime, "get_goal", None)
-        goal = get_goal(session_id, request.user_id) if callable(get_goal) else None
-        task_spec = request.task_spec
-        if task_spec is None and goal is not None and goal.status is SessionGoalStatus.ACTIVE:
-            task_spec = TaskSpec(
-                objective=goal.objective,
-                constraints=(f"Current turn request: {request.message}",),
-            )
         cancellation_token = self._active_runs.start(session_id)
         try:
+            system_prompt = request.system_prompt
+            if system_prompt is None:
+                system_prompt = self._default_system_prompt
+
+            resume_interaction = None
+            if self._interaction_store is not None:
+                self._publish_expired_interactions(
+                    session_id=session_id,
+                    event_subscribers=event_subscribers,
+                )
+                pending = self._interaction_store.get_pending(session_id)
+                if pending is not None and pending.kind == "clarification":
+                    self._interaction_store.resolve_clarification(
+                        session_id,
+                        response=request.message,
+                    )
+                resume_interaction = self._interaction_store.claim_resolved(session_id)
+
+            if request.mode is RuntimeMode.ONLINE:
+                self._before_online_run(session_id, request.user_id)
+            get_goal = getattr(self._runtime, "get_goal", None)
+            goal = get_goal(session_id, request.user_id) if callable(get_goal) else None
+            task_spec = request.task_spec
+            if task_spec is None and goal is not None and goal.status is SessionGoalStatus.ACTIVE:
+                task_spec = TaskSpec(
+                    objective=goal.objective,
+                    constraints=(f"Current turn request: {request.message}",),
+                )
             runtime_kwargs = {
                 "session_id": session_id,
                 "user_id": request.user_id,
@@ -108,29 +108,29 @@ class ConversationService:
             result = self._runtime.run_conversation(
                 **runtime_kwargs,
             )
+            if self._interaction_store is not None and result.status == "awaiting_input":
+                self._attach_pending_tool_call(result)
+            if self._interaction_store is not None and resume_interaction is not None:
+                self._interaction_store.complete(resume_interaction.interaction_id)
+            if request.mode is RuntimeMode.ONLINE:
+                self._after_online_run(
+                    result=result,
+                    session_id=result.session_id,
+                    user_id=request.user_id,
+                )
+            if (
+                goal is not None
+                and goal.status is SessionGoalStatus.ACTIVE
+                and result.completion_verified is True
+            ):
+                self._runtime.update_goal_status(
+                    session_id,
+                    request.user_id,
+                    SessionGoalStatus.COMPLETE,
+                )
+            return result
         finally:
             self._active_runs.finish(session_id, cancellation_token)
-        if self._interaction_store is not None and result.status == "awaiting_input":
-            self._attach_pending_tool_call(result)
-        if self._interaction_store is not None and resume_interaction is not None:
-            self._interaction_store.complete(resume_interaction.interaction_id)
-        if request.mode is RuntimeMode.ONLINE:
-            self._after_online_run(
-                result=result,
-                session_id=result.session_id,
-                user_id=request.user_id,
-            )
-        if (
-            goal is not None
-            and goal.status is SessionGoalStatus.ACTIVE
-            and result.completion_verified is True
-        ):
-            self._runtime.update_goal_status(
-                session_id,
-                request.user_id,
-                SessionGoalStatus.COMPLETE,
-            )
-        return result
 
     def cancel_session(self, session_id: str, *, reason: str = "user_requested") -> bool:
         return self._active_runs.cancel(session_id, reason)

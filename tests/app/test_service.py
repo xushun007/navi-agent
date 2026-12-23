@@ -1479,3 +1479,26 @@ class ApplicationServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_duplicate_run_is_rejected_before_online_callbacks():
+    import pytest
+
+    from navi_agent.app.conversation_service import ConversationService
+
+    before_calls = []
+    request = AppRequest(user_id="user", session_id="session", message="hello")
+
+    def before_run(session_id, user_id):
+        before_calls.append((session_id, user_id))
+        if len(before_calls) == 1:
+            with pytest.raises(RuntimeError, match="already has an active run"):
+                service.handle(request)
+
+    runtime = FakeRuntime()
+    service = ConversationService(runtime, before_online_run=before_run)
+    service.handle(request)
+
+    assert before_calls == [("session", "user")]
+    assert len(runtime.calls) == 1
+    assert not service.is_session_active("session")
