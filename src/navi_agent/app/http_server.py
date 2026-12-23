@@ -4,13 +4,18 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from hmac import compare_digest
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
+from navi_agent.paths import get_state_db_path
+
+from .http_submissions import SubmissionStore
 from .conversation_service import AppRequest
 from .service import ApplicationService
 
@@ -24,6 +29,7 @@ def create_server(
     *,
     token: str,
     port: int = 8766,
+    state_path: Path | None = None,
 ) -> ThreadingHTTPServer:
     if not token or not token.isascii() or any(not 33 <= ord(char) <= 126 for char in token):
         raise ValueError("A non-empty printable ASCII server token is required.")
@@ -34,10 +40,12 @@ def create_server(
 
     def execute(request: AppRequest, session_id: str, submission_id: str) -> None:
         try:
+            submissions.update(submission_id, "running")
             result = application.handle(request)
-            _LOG.info("HTTP submission %s finished as run %s", submission_id, result.run_id)
+            submissions.update(submission_id, "finished", result)
         except Exception:
             _LOG.exception("HTTP submission %s failed", submission_id)
+            submissions.update(submission_id, "failed")
         finally:
             with lock:
                 active_sessions.remove(session_id)
@@ -49,9 +57,7 @@ def create_server(
             if self.path != "/turns":
                 self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
                 return
-            auth = self.headers.get("Authorization", "").encode("latin-1")
-            if not compare_digest(auth, expected_auth):
-                self._respond(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            if not self._authorize():
                 return
             if self.headers.get_content_type() != "application/json":
                 self._respond(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "expected_json"})
@@ -89,6 +95,7 @@ def create_server(
                 elif len(active_sessions) >= max_workers:
                     status, body = HTTPStatus.SERVICE_UNAVAILABLE, {"error": "server_busy"}
                 else:
+                    submissions.create(submission_id, target_session)
                     active_sessions.add(target_session)
                     server.executor.submit(execute, request, target_session, submission_id)
                     status, body = HTTPStatus.ACCEPTED, {
@@ -97,7 +104,25 @@ def create_server(
                     }
             self._respond(status, body)
 
-        def _respond(self, status: HTTPStatus, body: dict[str, str]) -> None:
+        def do_GET(self) -> None:
+            if not self._authorize():
+                return
+            parts = self.path.split("/")
+            if len(parts) == 3 and parts[1] == "turns":
+                record = submissions.get(parts[2])
+                if record is not None:
+                    self._respond(HTTPStatus.OK, record)
+                    return
+            self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+        def _authorize(self) -> bool:
+            auth = self.headers.get("Authorization", "").encode("latin-1")
+            if compare_digest(auth, expected_auth):
+                return True
+            self._respond(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return False
+
+        def _respond(self, status: HTTPStatus, body: dict) -> None:
             encoded = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -111,10 +136,30 @@ def create_server(
 
         def server_close(self) -> None:
             super().server_close()
-            self.executor.shutdown()
+            try:
+                self.executor.shutdown()
+            finally:
+                if self.state_lock is not None:
+                    self.state_lock.close()
 
     server = Server(("127.0.0.1", port), Handler)
     server.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="navi-turn")
+    server.state_lock = None
+    try:
+        path = state_path if state_path is not None else get_state_db_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.resolve().with_suffix(".http-lock.db")
+        server.state_lock = sqlite3.connect(lock_path, timeout=0, check_same_thread=False)
+        try:
+            server.state_lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                raise RuntimeError("An Agent Server is already using this state database.") from error
+            raise
+        submissions = SubmissionStore(path)
+    except Exception:
+        server.server_close()
+        raise
     return server
 
 

@@ -1,23 +1,27 @@
 import json
 from http.client import HTTPConnection
 from threading import Event, Thread
+from time import monotonic, sleep
 from unittest.mock import Mock
 
 from navi_agent.app.http_server import create_server
+from navi_agent.app.http_submissions import SubmissionStore
+from navi_agent.runtime import RuntimeResult
 
 
-def test_http_turn_submission_runs_after_request_closes():
+def test_http_turn_submission_runs_after_request_closes(tmp_path):
     application = Mock()
     entered, release = Event(), Event()
 
     def handle(request):
         entered.set()
         assert release.wait(5)
+        return RuntimeResult(request.session_id, "success", "done", "run-1")
 
     application.handle.side_effect = handle
     application.is_session_active.return_value = False
 
-    with create_server(application, token="test-token", port=0) as server:
+    with create_server(application, token="test-token", port=0, state_path=tmp_path / "state.db") as server:
         listener = Thread(target=server.serve_forever)
         listener.start()
 
@@ -45,7 +49,56 @@ def test_http_turn_submission_runs_after_request_closes():
             assert request.session_id == accepted["session_id"]
             assert request.message == "hello"
             assert application.handle.call_count == 1
+
+            def get_status():
+                conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                try:
+                    conn.request("GET", f"/turns/{accepted['submission_id']}", headers={
+                        "Authorization": "Bearer test-token",
+                    })
+                    response = conn.getresponse()
+                    assert response.status == 200
+                    return json.loads(response.read())
+                finally:
+                    conn.close()
+
+            assert get_status()["status"] == "running"
+            release.set()
+            deadline = monotonic() + 5
+            record = get_status()
+            while record["status"] == "running" and monotonic() < deadline:
+                sleep(0.01)
+                record = get_status()
+            assert record["status"] == "finished"
+            assert record["run_id"] == "run-1"
+            assert record["final_response"] == "done"
         finally:
             release.set()
             server.shutdown()
             listener.join()
+
+
+
+def test_restart_marks_inflight_submissions_interrupted(tmp_path):
+    path = tmp_path / "state.db"
+    store = SubmissionStore(path)
+    store.create("accepted", "session")
+    store.create("running", "session")
+    store.update("running", "running")
+    store.create("finished", "session")
+    store.update("finished", "finished", RuntimeResult("session", "success", "done", "run"))
+
+    reopened = SubmissionStore(path)
+    assert reopened.get("accepted")["status"] == "interrupted"
+    assert reopened.get("running")["status"] == "interrupted"
+    assert reopened.get("finished")["final_response"] == "done"
+
+
+
+def test_server_refuses_to_recover_state_owned_by_a_running_server(tmp_path):
+    import pytest
+
+    path = tmp_path / "state.db"
+    with create_server(Mock(), token="test-token", port=0, state_path=path):
+        with pytest.raises(RuntimeError, match="already using"):
+            create_server(Mock(), token="test-token", port=0, state_path=path)
