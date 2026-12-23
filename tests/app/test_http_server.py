@@ -193,3 +193,41 @@ def test_event_stream_replays_after_last_event_id(tmp_path):
             release.set()
             server.shutdown()
             listener.join()
+
+
+def test_session_history_is_paginated_and_owner_scoped_after_restart(tmp_path):
+    from navi_agent.runtime import Message, SQLiteSessionStore
+
+    path = tmp_path / "state.db"
+    with create_server(Mock(), token="test-token", port=0, state_path=path):
+        store = SQLiteSessionStore(path)
+        session = store.load("public", "http-server")
+        store.append(session, Message(role="user", content="first"))
+        store.append(session, Message(role="assistant", content="second"))
+        other = store.load("private", "another-user")
+        store.append(other, Message(role="user", content="secret"))
+
+    with create_server(Mock(), token="test-token", port=0, state_path=path) as server:
+        listener = Thread(target=server.serve_forever)
+        listener.start()
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+
+        def get(url):
+            conn.request("GET", url, headers={"Authorization": "Bearer test-token"})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+
+        try:
+            status, first = get("/sessions/public/messages?limit=1")
+            assert status == 200
+            assert first["messages"][0]["content"] == "first"
+            cursor = first["next_after_message_id"]
+            status, second = get(f"/sessions/public/messages?limit=1&after_message_id={cursor}")
+            assert status == 200
+            assert second["messages"][0]["content"] == "second"
+            assert second["next_after_message_id"] is None
+            assert get("/sessions/private/messages")[0] == 404
+        finally:
+            conn.close()
+            server.shutdown()
+            listener.join()

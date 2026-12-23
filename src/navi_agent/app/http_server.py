@@ -12,11 +12,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock
 from time import monotonic
+from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
 from navi_agent.events import CallableEventSubscriber
 from navi_agent.paths import get_state_db_path
-from navi_agent.runtime import RunCancellationToken
+from navi_agent.runtime import RunCancellationToken, SQLiteSessionStore
 
 from .http_submissions import SubmissionStore
 from .conversation_service import AppRequest
@@ -136,7 +137,11 @@ def create_server(
         def do_GET(self) -> None:
             if not self._authorize():
                 return
-            parts = self.path.split("/")
+            url = urlsplit(self.path)
+            parts = url.path.split("/")
+            if len(parts) == 4 and parts[1] == "sessions" and parts[3] == "messages":
+                self._history(unquote(parts[2]), parse_qs(url.query, keep_blank_values=True))
+                return
             if len(parts) == 4 and parts[1] == "turns" and parts[3] == "events":
                 self._events(parts[2])
                 return
@@ -146,6 +151,32 @@ def create_server(
                     self._respond(HTTPStatus.OK, record)
                     return
             self._respond(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+        def _history(self, session_id: str, params: dict[str, list[str]]) -> None:
+            try:
+                limit = int(params.get("limit", ["40"])[0])
+                cursor = int(params.get("after_message_id", ["0"])[0])
+                if not 1 <= limit <= 100 or not 0 <= cursor <= 2**63 - 1:
+                    raise ValueError
+            except ValueError:
+                self._respond(HTTPStatus.BAD_REQUEST, {"error": "invalid_history_page"})
+                return
+            view = history.read_session(
+                session_id=session_id, user_id=_USER_ID, limit=limit, after_message_id=cursor,
+            )
+            if view is None:
+                self._respond(HTTPStatus.NOT_FOUND, {"error": "session_not_found"})
+                return
+            self._respond(HTTPStatus.OK, {
+                "session_id": session_id,
+                "messages": [
+                    {"id": item.id, "role": item.role, "content": item.content}
+                    for item in view.messages
+                ],
+                "next_after_message_id": (
+                    view.messages[-1].id if view.messages and view.messages_after else None
+                ),
+            })
 
         def _events(self, submission_id: str) -> None:
             if submissions.get(submission_id) is None:
@@ -228,6 +259,7 @@ def create_server(
                 raise RuntimeError("An Agent Server is already using this state database.") from error
             raise
         submissions = SubmissionStore(path)
+        history = SQLiteSessionStore(path)
     except Exception:
         server.server_close()
         raise
